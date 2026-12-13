@@ -267,9 +267,11 @@ class SmokeTest(IsolatedAsyncioTestCase):
             await db.commit()
 
         async with aiosqlite.connect(self.db) as db:
-            cursor = await db.execute("select k from test_fetch_all where k < 30")
+            cursor = await db.execute(
+                "select k from test_fetch_all where k < 30 order by k"
+            )
             rows = await cursor.fetchall()
-            self.assertEqual(rows, [(10,), (24,), (16,)])
+            self.assertEqual(rows, [(10,), (16,), (24,)])
 
     async def test_enable_load_extension(self):
         """Assert that after enabling extension loading, they can be loaded"""
