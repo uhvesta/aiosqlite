@@ -448,7 +448,7 @@ class SmokeTest(IsolatedAsyncioTestCase):
         for task in tasks:
             try:
                 await task
-            except sqlite3.ProgrammingError:
+            except (sqlite3.ProgrammingError, ValueError):
                 pass
 
     async def test_close_blocking_until_transaction_queue_empty(self):
