@@ -403,7 +403,7 @@ class SmokeTest(IsolatedAsyncioTestCase):
             async with connection:
                 ...
         # Terminate the thread here if the test fails to have a clear error.
-        if connection._running:
+        if connection._running or connection._thread.is_alive():
             connection.stop()
             raise AssertionError("connection thread was not stopped")
 
@@ -469,6 +469,20 @@ class SmokeTest(IsolatedAsyncioTestCase):
 
         # no error
         await db.close()
+        self.assertFalse(db._thread.is_alive())
+
+    async def test_close_concurrent(self):
+        db = await aiosqlite.connect(self.db)
+
+        await asyncio.gather(db.close(), db.close())
+        self.assertFalse(db._thread.is_alive())
+
+    async def test_stop_then_close(self):
+        db = await aiosqlite.connect(self.db)
+
+        db.stop()
+        await db.close()
+        self.assertFalse(db._thread.is_alive())
 
     async def test_backup_aiosqlite(self):
         def progress(a, b, c):
