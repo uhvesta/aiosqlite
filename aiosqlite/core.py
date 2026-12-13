@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Generator, Iterable
 from functools import partial
 from pathlib import Path
 from queue import Empty, Queue, SimpleQueue
-from threading import Thread
+from threading import Thread, current_thread
 from typing import Any, Callable, Literal, Optional, Union
 from warnings import warn
 
@@ -88,6 +88,9 @@ class Connection:
         self._tx: _TxQueue = SimpleQueue()
         self._iter_chunk_size = iter_chunk_size
         self._thread = Thread(target=_connection_worker_thread, args=(self._tx,))
+        self._stop_queued = False
+        self._stop_future: Optional[asyncio.Future] = None
+        self._close_future: Optional[asyncio.Future] = None
 
         if loop is not None:
             warn(
@@ -113,9 +116,27 @@ class Connection:
         # be finalized by its own __del__.
         self.stop()
 
+    def _join_thread(self) -> None:
+        if self._thread.ident is not None and current_thread() is not self._thread:
+            self._thread.join()
+
     def stop(self) -> Optional[asyncio.Future]:
         """Stop the background thread. Prefer `async with` or `await close()`"""
         self._running = False
+
+        if self._stop_queued:
+            if self._stop_future is not None:
+                try:
+                    if self._stop_future.get_loop() is asyncio.get_running_loop():
+                        return self._stop_future
+                except RuntimeError:
+                    pass
+            return None
+
+        self._stop_queued = True
+
+        if self._thread.ident is None:
+            return None
 
         def close_and_stop():
             if self._connection is not None:
@@ -128,6 +149,7 @@ class Connection:
         except Exception:
             future = None
 
+        self._stop_future = future
         self._tx.put_nowait((future, close_and_stop))
         return future
 
@@ -167,7 +189,13 @@ class Connection:
                 self._tx.put_nowait((future, self._connector))
                 self._connection = await future
             except BaseException:
-                self.stop()
+                future = self.stop()
+                if future is not None:
+                    try:
+                        await asyncio.shield(future)
+                    except BaseException:
+                        pass
+                self._join_thread()
                 self._connection = None
                 raise
 
@@ -198,10 +226,34 @@ class Connection:
 
     async def close(self) -> None:
         """Complete queued queries/cursors and close the connection."""
+        if self._close_future is not None:
+            try:
+                if self._close_future.get_loop() is asyncio.get_running_loop():
+                    await asyncio.shield(self._close_future)
+                    return
+            except RuntimeError:
+                pass
+
+        if self._connection is None and not self._running:
+            future = self.stop()
+            if future is not None:
+                await asyncio.shield(future)
+            self._join_thread()
+            return
+
+        if not self._running:
+            future = self.stop()
+            if future is not None:
+                await asyncio.shield(future)
+            self._join_thread()
+            self._connection = None
+            return
 
         if self._connection is None:
             return
 
+        close_future = asyncio.get_running_loop().create_future()
+        self._close_future = close_future
         try:
             await self._execute(self._conn.close)
         except Exception:
@@ -210,8 +262,15 @@ class Connection:
         finally:
             self._connection = None
             future = self.stop()
-            if future:
-                await future
+            if future is not None:
+                try:
+                    await asyncio.shield(future)
+                except BaseException:
+                    self._join_thread()
+                    set_result(close_future, None)
+                    raise
+            self._join_thread()
+            set_result(close_future, None)
 
     @contextmanager
     async def execute(

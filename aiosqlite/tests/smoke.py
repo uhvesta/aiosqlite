@@ -267,9 +267,11 @@ class SmokeTest(IsolatedAsyncioTestCase):
             await db.commit()
 
         async with aiosqlite.connect(self.db) as db:
-            cursor = await db.execute("select k from test_fetch_all where k < 30")
+            cursor = await db.execute(
+                "select k from test_fetch_all where k < 30 order by k"
+            )
             rows = await cursor.fetchall()
-            self.assertEqual(rows, [(10,), (24,), (16,)])
+            self.assertEqual(rows, [(10,), (16,), (24,)])
 
     async def test_enable_load_extension(self):
         """Assert that after enabling extension loading, they can be loaded"""
@@ -403,7 +405,7 @@ class SmokeTest(IsolatedAsyncioTestCase):
             async with connection:
                 ...
         # Terminate the thread here if the test fails to have a clear error.
-        if connection._running:
+        if connection._running or connection._thread.is_alive():
             connection.stop()
             raise AssertionError("connection thread was not stopped")
 
@@ -448,7 +450,7 @@ class SmokeTest(IsolatedAsyncioTestCase):
         for task in tasks:
             try:
                 await task
-            except sqlite3.ProgrammingError:
+            except (sqlite3.ProgrammingError, ValueError):
                 pass
 
     async def test_close_blocking_until_transaction_queue_empty(self):
@@ -469,6 +471,20 @@ class SmokeTest(IsolatedAsyncioTestCase):
 
         # no error
         await db.close()
+        self.assertFalse(db._thread.is_alive())
+
+    async def test_close_concurrent(self):
+        db = await aiosqlite.connect(self.db)
+
+        await asyncio.gather(db.close(), db.close())
+        self.assertFalse(db._thread.is_alive())
+
+    async def test_stop_then_close(self):
+        db = await aiosqlite.connect(self.db)
+
+        db.stop()
+        await db.close()
+        self.assertFalse(db._thread.is_alive())
 
     async def test_backup_aiosqlite(self):
         def progress(a, b, c):
