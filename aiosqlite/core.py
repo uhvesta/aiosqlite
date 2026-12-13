@@ -162,11 +162,34 @@ class Connection:
     async def _connect(self) -> "Connection":
         """Connect to the actual sqlite database."""
         if self._connection is None:
+            connector = self._connector
+            cancelled = False
+            opened_conn: Optional[sqlite3.Connection] = None
+
+            def open_connection() -> Optional[sqlite3.Connection]:
+                nonlocal opened_conn
+                if cancelled:
+                    return None
+                conn = connector()
+                opened_conn = conn
+                return conn
+
+            def close_opened_connection() -> None:
+                nonlocal opened_conn
+                if opened_conn is not None:
+                    opened_conn.close()
+                    opened_conn = None
+
             try:
                 future = asyncio.get_event_loop().create_future()
-                self._tx.put_nowait((future, self._connector))
+                self._tx.put_nowait((future, open_connection))
                 self._connection = await future
             except BaseException:
+                # Signal open_connection to skip if not started yet, and queue
+                # cleanup before stop() sends the exit sentinel so any already-
+                # opened handle is closed on the worker thread.
+                cancelled = True
+                self._tx.put_nowait((None, close_opened_connection))
                 self.stop()
                 self._connection = None
                 raise

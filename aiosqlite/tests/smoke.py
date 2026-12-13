@@ -407,6 +407,41 @@ class SmokeTest(IsolatedAsyncioTestCase):
             connection.stop()
             raise AssertionError("connection thread was not stopped")
 
+    async def test_connect_cancel_closes_opened_connection(self):
+        opened = False
+        closed = False
+
+        class TrackingConnection(sqlite3.Connection):
+            def close(self) -> None:
+                nonlocal closed
+                closed = True
+                super().close()
+
+        def connector() -> sqlite3.Connection:
+            nonlocal opened
+            opened = True
+            return sqlite3.connect(":memory:", factory=TrackingConnection)
+
+        connection = aiosqlite.Connection(connector, 64)
+
+        async def do_connect() -> aiosqlite.Connection:
+            return await connection
+
+        task = asyncio.create_task(do_connect())
+        await asyncio.sleep(0)
+        task.cancel()
+        try:
+            db = await task
+        except asyncio.CancelledError:
+            connection._thread.join(timeout=2.0)
+            if opened:
+                self.assertTrue(
+                    closed, "opened sqlite3.Connection was leaked on cancel"
+                )
+        else:
+            await db.close()
+            self.assertTrue(closed)
+
     async def test_iterdump(self):
         async with aiosqlite.connect(":memory:") as db:
             await db.execute("create table foo (i integer, k charvar(250))")
