@@ -489,7 +489,7 @@ class SmokeTest(IsolatedAsyncioTestCase):
 
             await db1.backup(db2, progress=progress)
 
-            async with db2.execute("select * from foo") as cursor:
+            async with db2.execute("select * from foo order by i") as cursor:
                 rows = await cursor.fetchall()
                 self.assertEqual(rows, [(1, "hello"), (2, "world")])
 
@@ -507,7 +507,7 @@ class SmokeTest(IsolatedAsyncioTestCase):
 
                 await db1.backup(db2)
 
-                cursor = db2.execute("select * from foo")
+                cursor = db2.execute("select * from foo order by i")
                 rows = cursor.fetchall()
                 self.assertEqual(rows, [(1, "hello"), (2, "world")])
 
