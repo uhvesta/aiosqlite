@@ -41,6 +41,22 @@ def set_exception(fut: asyncio.Future, e: BaseException) -> None:
         fut.set_exception(e)
 
 
+def _dispatch_future_callback(
+    future: Optional[asyncio.Future],
+    callback: Callable[[asyncio.Future, Any], None],
+    value: Any,
+) -> None:
+    """Schedule a future completion callback unless its event loop is already closed."""
+    if future is None:
+        return
+    try:
+        future.get_loop().call_soon_threadsafe(callback, future, value)
+    except RuntimeError:
+        # The caller's event loop was closed before the operation completed;
+        # keep the shared worker thread alive for remaining operations.
+        LOG.debug("event loop closed before resolving future %s", future)
+
+
 _STOP_RUNNING_SENTINEL = object()
 _TxQueue = SimpleQueue[tuple[Optional[asyncio.Future], Callable[[], Any]]]
 
@@ -61,18 +77,15 @@ def _connection_worker_thread(tx: _TxQueue):
         try:
             LOG.debug("executing %s", function)
             result = function()
-
-            if future:
-                future.get_loop().call_soon_threadsafe(set_result, future, result)
+        except BaseException as e:  # noqa B036
+            LOG.debug("returning exception %s", e)
+            _dispatch_future_callback(future, set_exception, e)
+        else:
+            _dispatch_future_callback(future, set_result, result)
             LOG.debug("operation %s completed", function)
 
             if result is _STOP_RUNNING_SENTINEL:
                 break
-
-        except BaseException as e:  # noqa B036
-            LOG.debug("returning exception %s", e)
-            if future:
-                future.get_loop().call_soon_threadsafe(set_exception, future, e)
 
 
 class Connection:

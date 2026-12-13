@@ -159,6 +159,40 @@ class SmokeTest(IsolatedAsyncioTestCase):
         for rows in results.values():
             self.assertEqual(len(rows), 2)
 
+    async def test_closed_loop_does_not_crash_worker_thread(self):
+        db = await aiosqlite.connect(":memory:")
+        try:
+
+            def run_and_close_loop():
+                loop = asyncio.new_event_loop()
+
+                async def cancel_query():
+                    task = loop.create_task(db.execute("select 1"))
+                    await asyncio.sleep(0)
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+
+                loop.run_until_complete(cancel_query())
+                loop.close()
+
+            thread = Thread(target=run_and_close_loop)
+            thread.start()
+            thread.join()
+
+            async def query_one():
+                async with db.execute("select 1") as cursor:
+                    return await cursor.fetchone()
+
+            row = await asyncio.wait_for(query_one(), timeout=2.0)
+            self.assertEqual(row, (1,))
+            self.assertTrue(db._thread.is_alive())
+        finally:
+            if db._thread.is_alive():
+                await db.close()
+
     async def test_context_cursor(self):
         async with aiosqlite.connect(self.db) as db:
             async with db.cursor() as cursor:
